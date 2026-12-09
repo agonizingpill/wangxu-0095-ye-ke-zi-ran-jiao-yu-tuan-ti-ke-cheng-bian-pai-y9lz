@@ -1,6 +1,7 @@
 """Confirm one itinerary per cohort and release its seats transactionally."""
 
 from core.errors import DomainError
+from domain import revisions
 from domain.catalog import lock_slots, slots_by_code
 from domain.cohorts import by_code
 from domain.contracts import PlanState
@@ -15,7 +16,16 @@ def lock_group_and_plan(conn, plan_id):
     return cohort, plan_record(conn, plan_id, lock=True)
 
 
+def _lock_capacity(conn, plan_id):
+    # Take the day's revision row before cohort, plan and slot locks, the same
+    # order used by the joint confirmation pass, so either side waits for the
+    # other instead of interleaving.
+    day = by_code(conn, plan_record(conn, plan_id)["cohort_code"])["session_day"]
+    revisions.bump(conn, day)
+
+
 def book(conn, plan_id, actor):
+    _lock_capacity(conn, plan_id)
     group, plan = lock_group_and_plan(conn, plan_id)
     if plan["state"] != PlanState.REVIEW:
         raise DomainError(409, "只有完整待审课单可预订")
@@ -52,6 +62,7 @@ def book(conn, plan_id, actor):
 
 
 def release(conn, plan_id, actor, reason):
+    _lock_capacity(conn, plan_id)
     _, plan = lock_group_and_plan(conn, plan_id)
     if plan["state"] != PlanState.BOOKED:
         raise DomainError(409, "只有预订后的课单可释放")

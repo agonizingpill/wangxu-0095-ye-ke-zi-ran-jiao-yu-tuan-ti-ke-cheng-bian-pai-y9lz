@@ -32,6 +32,16 @@ curl http://localhost:18394/health
 7. 08:45 禾苗接驳延期，管理员在 `POST /plans/{禾苗课单}/release` 填写 `{"reason":"禾苗小学接驳延期"}`。容量恢复，管理员可重新发布宁浦课单。
 8. 09:00 核对 `GET /plans?state=booked`，并向学校发出账号系统之外的课单通知。
 
+## 周末批量确认
+
+候团集中确认时，逐团发布会在同一班次上互相挤占（三所 16 人学校各自看都排得上，一起确认时第二所就余位不足）。`POST /confirmations` 提交 `{"day":"2026-12-06"}`，为当天所有已登记且尚无生效课单的团体出一张能一起兑现的确认名单：按团体编号顺序，用与单独编排相同的适配分和次序规则，对照当前余位逐团重排两节连课（三节连课的团体回退到精确搜索）；整团有座即直接落订并当场扣减余位，排不下的团体在 `blocked` 里标明卡住的班次、剩余与所需座位，或因访问时段、年龄、无障碍、转场条件报 `unschedulable`。已订课单一律不动，其占位计入余位。
+
+前几轮给学校看过的待审单（`review`）不保留优先权、不占座位，批量确认按最新余位重排以多接团；旧待审单保留可查，但被拒团体之后仍可单独发布（发布时会重新校验容量与条件），已确认的团体再发布会收到“团体已有生效课单”。
+
+同一天只保留一份生效名单。同批重试（期间没有任何占位或登记变化）直接沿用原名单，不重复占座；期间发生释放、单独接团或新团体登记都会推进当天容量版本，旧名单作废（`superseded`），下次调用按最新余位出新名单。已确认团的课单与占位不受重算影响，不会被误删。回读接口：`GET /confirmations?day=` 列出当天全部批次，`GET /confirmations/{id}` 读取某批每团接没接和所排班次（含已作废批次），`GET /cohorts/{code}/confirmation` 查单个团体最近一次名单结果。
+
+容量版本行同时是当天所有容量变更（预订、释放、登记、批量确认）的互斥锁，先取版本行再锁团体与班次，并发确认只算一次、其余沿用。300 个候团、100 个班次的名单在 3 秒内算出，可用 `docker compose exec -T backend python -m scripts.bench_confirm` 复核（脚本先造数、校验联合可兑现与重试沿用，再清理）。
+
 ## 首排、重排和容量口径
 
 排除未开放、超出访问窗口、不适龄、无台阶要求未满足及余位不足的班次。首排的学习适配分等于 (8 × 兴趣覆盖比例 + 0.6 ÷ (1 + 年龄中点距离))。覆盖比例按学校填写的标签数计算。
@@ -47,6 +57,7 @@ curl http://localhost:18394/health
 | API、鉴权、审计 | FastAPI 与 JWT，`backend/main.py`、`backend/core/` |
 | 业务词汇 | `domain/contracts.py` 的 `Interest`、`PlanState`；与 `migrations/011_school_groups.sql`、`migrations/012_field_itineraries.sql` 中的值同步 |
 | 课程编排与占位 | `domain/itinerary_search.py`、`domain/bookings.py`、PostgreSQL 16 |
+| 批量确认与容量版本 | `domain/confirmations.py`、`domain/pair_search.py`、`domain/revisions.py`、`migrations/013_confirm_batches.sql` |
 | 任务与代理 | Python 3.11.2 worker、Redis 7 健康状态、Nginx 网关 |
 
 Compose 启动 gateway、backend、worker、db、redis。运行 `docker compose ps` 确认服务，`docker compose logs backend worker` 排查。开发机安装 `backend/requirements.txt`，在 `backend/` 运行 `uvicorn main:app --reload`，另设 `DATABASE_URL`、`JWT_SECRET` 与 `REDIS_URL`。Compose 端口使用 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT`，自动演示数据使用 `SEED_DEMO`。在共享环境部署前请改用独立口令及密钥。清理环境时使用 `docker compose down -v`。
@@ -70,13 +81,18 @@ MIT 许可。详见 [LICENSE](LICENSE)。
 │   │   ├── cohorts.py           登记学校团体的人数、年龄和入离场时间
 │   │   ├── relevance.py         计算课程与团体主题需求的相关性
 │   │   ├── itinerary_search.py  在容量与转场约束下搜索可行课单
+│   │   ├── pair_search.py       预计算当天可行两节组合，供批量确认逐团评分
+│   │   ├── confirmations.py     候团联合确认名单：落订、幂等沿用与作废重算
+│   │   ├── revisions.py         按天容量版本，兼作容量变更互斥锁
 │   │   ├── bookings.py          确认占位及释放原课单的名额
 │   │   ├── tasks.py             为 worker 注册本项目的异步任务
 │   │   └── seed.py              准备业务演示数据
 │   ├── migrations/              按编号执行的 PostgreSQL 迁移，覆盖研学班次、学校团体和行程占位
 │   │   └── 001_core.sql         创建账号、审计事件和任务队列表
-│   └── scripts/                 演示环境初始化命令
-│       └── seed_demo.py         初始化演示账号并导入业务样例
+│   ├── scripts/                 演示环境初始化命令
+│   │   ├── seed_demo.py         初始化演示账号并导入业务样例
+│   │   └── bench_confirm.py     300 候团、100 班次的批量确认计时与联合校验
+│   └── tests/                   批量确认端到端测试与两节搜索等价性测试
 ├── gateway/                     Nginx 网关配置
 │   └── default.conf             转发 HTTP 请求到 API，并限制登录频率
 ├── .env.example                 本地启动所需的环境变量示例

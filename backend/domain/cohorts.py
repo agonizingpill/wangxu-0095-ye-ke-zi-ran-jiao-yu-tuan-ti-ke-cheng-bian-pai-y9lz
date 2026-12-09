@@ -1,6 +1,7 @@
 """Register cohort requirements before planning or booking field sessions."""
 
 from core.errors import DomainError
+from domain import revisions
 
 
 def by_code(conn, code, *, lock=False):
@@ -12,6 +13,9 @@ def by_code(conn, code, *, lock=False):
 
 
 def register(conn, group, actor):
+    # A new waiting cohort changes the day's confirmation input, so it takes
+    # the day's revision row first and supersedes any stored batch list.
+    revisions.bump(conn, group.session_day)
     row = conn.execute(
         """INSERT INTO wild_cohorts(code,school,session_day,party_size,youngest,oldest,
                    arrival_minute,departure_minute,step_free,interest_tags,lesson_count,requested_by)

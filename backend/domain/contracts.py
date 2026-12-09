@@ -48,3 +48,8 @@ class GroupRequest(BaseModel):
 class ReleaseNote(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     reason: str = Field(min_length=2, max_length=160)
+
+
+class ConfirmRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    day: date
